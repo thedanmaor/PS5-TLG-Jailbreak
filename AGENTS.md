@@ -1,9 +1,10 @@
 # Agent setup instructions — TLG's Jailbreak (PS5 14.10)
 
 These instructions are for an AI assistant helping a user set up and run this
-repository on **macOS** with a **PS5 on firmware 14.10** on the same LAN.
+repository on **macOS, Linux, WSL, or Docker** with a **PS5 on firmware 14.10**
+on the same LAN.
 
-Your job is to prepare the Mac side, guide the user through the console steps,
+Your job is to prepare the host side, guide the user through the console steps,
 and only then help run the full chain. Work step by step and keep the user
 informed with short, high-level updates.
 
@@ -43,8 +44,13 @@ openssl version
 python3 run_1410_hen.py --check
 ```
 
-- macOS, Python 3, and `openssl` are required. There are no pip/npm/build
-  dependencies.
+- Python 3 and `openssl` are required. There are no pip/npm/build dependencies.
+  On Linux/WSL native runs need root or `CAP_NET_BIND_SERVICE` for UDP 53 and
+  TCP 443; Docker handles the low ports via published mappings.
+- For Docker (Linux/macOS/WSL2), prefer:
+  `python3 scripts/docker_run.py --check`, then `--setup-only` / full run.
+  The wrapper detects the host LAN IP (asking Windows from WSL), publishes
+  UDP 53 and TCP 443/8444, and bind-mounts the repo at `/app`.
 - `--check` must print `PREFLIGHT OK` and show host/DNS status. It also checks
   that `/tmp/v19` points at this checkout and creates that symlink if needed.
 - The first send auto-unpacks
@@ -62,12 +68,15 @@ python3 run_1410_hen.py --setup-only
 ```
 
 This starts `host.py` and the fake DNS child if needed and prints the PS5
-instructions. Capture the displayed **Mac LAN IP** (or ask the user for it /
-use `--host-ip <mac-lan-ip>`).
+instructions. Capture the displayed **host LAN IP** (or ask the user for it /
+use `--host-ip <host-lan-ip>`). With Docker use
+`python3 scripts/docker_run.py --setup-only` instead.
 
-The host needs TCP 443 and UDP 53. If startup fails with a permission error,
-explain that macOS may require elevated privileges for those ports and ask the
-user before running with `sudo` or before setting up a redirect.
+The host needs UDP 53, TCP 443, and TCP 8444. If startup fails with a
+permission error on Linux/macOS, explain that elevated privileges or the
+Docker wrapper are needed and ask the user before running with `sudo` or
+changing a redirect. With Docker, make sure the host firewall allows those
+ports and that nothing else owns UDP 53 (for example `systemd-resolved`).
 
 Verify the local host is alive without printing private files:
 
@@ -75,7 +84,7 @@ Verify the local host is alive without printing private files:
 curl -sk --max-time 5 https://127.0.0.1/document/en/ps5/src/hostip.js
 ```
 
-It should print `window.__TLG_HOST_IP="<mac-lan-ip>";`. A request for
+It should print `window.__TLG_HOST_IP="<host-lan-ip>";`. A request for
 `/host.log` should return 404 (the host intentionally restricts paths).
 
 ## 3. Guide the user on the PS5
@@ -83,7 +92,7 @@ It should print `window.__TLG_HOST_IP="<mac-lan-ip>";`. A request for
 Ask the user to do these steps and confirm when done:
 
 1. Set PS5 network DNS to manual:
-   - Primary DNS: the Mac LAN IP printed by `--setup-only`
+   - Primary DNS: the host LAN IP printed by `--setup-only`
    - Secondary DNS: `0.0.0.0`
 2. Open **Settings → User's Guide** (or the User's Guide tile on Home).
 3. Accept the self-signed certificate once if prompted
@@ -137,9 +146,9 @@ Tell the user:
 | Symptom | What to do |
 |---|---|
 | `PREFLIGHT FAILED` | Read the missing file/path in the message; do not invent files. Confirm you are in the repo root. |
-| `host: 443` bind failure | Ask the user before using `sudo` or configuring a redirect for TCP 443 / UDP 53. |
+| `host: 443` / UDP 53 bind failure | Ask the user before using `sudo`, stopping `systemd-resolved`, or configuring a redirect; Docker publishes those ports automatically. |
 | `AniketosHEN already appears loaded` | Ask the user to unload via Toolbox → AniketosHEN → Unload, then reopen User's Guide. |
-| Guide page never answers | Confirm PS5 DNS primary is the Mac LAN IP, secondary `0.0.0.0`; firewall allows UDP 53/TCP 443; reopen User's Guide. |
+| Guide page never answers | Confirm PS5 DNS primary is the host LAN IP, secondary `0.0.0.0`; firewall allows UDP 53/TCP 443/TCP 8444; reopen User's Guide. |
 | Attempt failed / timed out | Ensure `beacon/cn.js` is `/* none */\n`; reopen User's Guide for a fresh page; retry without rebooting. |
 | 5055 closed after Rest Mode | Toggle Connect web server in Toolbox once. |
 | `--verbose` needed | Use it only for diagnosis; summarize high-level errors back to the user. |

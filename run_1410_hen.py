@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""run_1410_hen.py — one Mac-side runner for our validated PS5 14.10 AniketosHEN path.
+"""run_1410_hen.py — one host-side runner for our validated PS5 14.10 AniketosHEN path.
+
+Runs on macOS, Linux, WSL, or inside the Docker wrapper in scripts/docker_run.py.
 
 What it does on one fresh User's Guide WebContent page:
-  0. starts the Mac HTTPS host + fake DNS if they are not already running,
+  0. starts the local HTTPS host + fake DNS if they are not already running,
      prints the exact PS5 DNS settings and how to open User's Guide,
   1. waits for a live CN page (or uses an already-open fresh page),
-  2. runs seq64.sh (slide, fd16/fd18 victim + parked threads + scan/whoami),
+  2. runs seq64.py (slide, fd16/fd18 victim + parked threads + scan/whoami),
   3. adds extra tspray/scan/whoami batches on the same page until enough named
      stale pages are available (19 needed for kprep + root/JIT caps),
   4. runs kprep757.py prepare -> readchain -> write -> caps (and verifies ids),
@@ -14,19 +16,19 @@ What it does on one fresh User's Guide WebContent page:
   6. waits for TCP 9021, sends bootstrapper.elf (keeping the log socket open),
   7. waits for AniketosHEN web API 5055 / control 9048 and reports status.
 
-Prerequisites on this Mac:
+Prerequisites on the host:
   * this repository checked out locally (the runner creates /tmp/v19 -> working-set/v19)
   * artifacts/aniketoshen-1400/bootstrapper.elf.lzma (auto-unpacked on first use)
   * document/en/ps5/src/poc/probe757_payload.elf (elfldr-v0.28)
   * AniketosHEN NOT already running (unload it via Toolbox first if needed)
   * PS5 off PSN / throw-away profile / automatic updates disabled.
   The script starts host.py and its fake DNS child automatically (using the
-  detected Mac LAN IP, or --host-ip), and prints the PS5 DNS + Guide steps.
+  detected host LAN IP, or --host-ip), and prints the PS5 DNS + Guide steps.
 
 Usage:
   python3 run_1410_hen.py                 # setup host/DNS, wait for Guide page, run HEN
   python3 run_1410_hen.py --ps5 <console-ip>
-  python3 run_1410_hen.py --host-ip <mac-lan-ip>
+  python3 run_1410_hen.py --host-ip <host-lan-ip>
   python3 run_1410_hen.py --attempts 1 --max-extra-batches 4
   python3 run_1410_hen.py --check         # preflight + host/DNS status only
   python3 run_1410_hen.py --setup-only    # start host/DNS + print PS5 steps, exit
@@ -389,7 +391,7 @@ class Runner:
 
     def preflight(self):
         problems = []
-        for f in ('seq64.sh', 'slide.py', 'kprep757.py', 'elfldrrun.py',
+        for f in ('seq64.py', 'slide.py', 'kprep757.py', 'elfldrrun.py',
                   'call_elfldr_saved.py', 'fulljit.py', 'fd12.py', 'fd13.py',
                   'fd14.py', 'fd15.py', 'fd16.py', 'fd18.py', 'fd4.py',
                   'fdlib.py', 'run65.py'):
@@ -521,6 +523,17 @@ class Runner:
             except Exception:
                 pass
         if not ip:
+            # Linux fallback
+            try:
+                out = subprocess.run(['ip', '-4', 'route', 'get', '1.1.1.1'], stdout=subprocess.PIPE,
+                                     stderr=subprocess.DEVNULL, text=True).stdout
+                m = re.search(r'\bsrc\s+(\d+\.\d+\.\d+\.\d+)', out)
+                if m:
+                    ip = m.group(1)
+            except Exception:
+                pass
+        if not ip:
+            # macOS fallback
             try:
                 out = subprocess.run(['route', '-n', 'get', 'default'], stdout=subprocess.PIPE,
                                      stderr=subprocess.DEVNULL, text=True).stdout
@@ -532,12 +545,12 @@ class Runner:
             except Exception:
                 pass
         if not ip:
-            raise RuntimeError('could not detect Mac LAN IP; pass --host-ip <your.mac.ip>')
+            raise RuntimeError('could not detect host LAN IP; pass --host-ip <your-lan-ip>')
         self.mac_ip = ip
         return ip
 
     def ensure_host_dns(self):
-        say('STEP: Setting up the Mac host + fake DNS...')
+        say('STEP: Setting up the local host + fake DNS...')
         self.detect_mac_ip()
         hosts = self.find_procs('host.py')
         new_host = False
@@ -627,7 +640,7 @@ class Runner:
         print('\n' + '=' * 68)
         print('  PS5 14.10 AniketosHEN runner')
         print('=' * 68)
-        print('  Mac LAN IP (DNS host): %s' % ip)
+        print('  Host LAN IP (DNS host): %s' % ip)
         print('')
         print('  ON THE PS5 — set the DNS once:')
         print('    Settings -> Network -> Settings -> Set Up Internet Connection')
@@ -738,10 +751,10 @@ class Runner:
 
         # 1. base stack setup
         eta_begin('seq64', 120)
-        say('STEP: Building exploit/kernel-call session (seq64.sh)...')
-        rc, out = self.run(['/bin/zsh', 'seq64.sh'], 'seq64.sh', timeout=900)
+        say('STEP: Building exploit/kernel-call session (seq64.py)...')
+        rc, out = self.run([sys.executable, '-I', 'seq64.py'], 'seq64.py', timeout=900)
         if rc != 0 or 'SEQ DONE' not in out:
-            raise RuntimeError('seq64.sh failed (rc=%s)' % rc)
+            raise RuntimeError('seq64.py failed (rc=%s)' % rc)
         eta_done('seq64')
         say('  [OK] base session ready')
 
@@ -778,17 +791,17 @@ class Runner:
         eta_begin('kprep', 240)
         say('STEP: Kernel chain + payload_args setup (kprep757)...')
         steps = [
-            (['python3', '-u', '-I', 'kprep757.py', 'prepare'], 'kprep prepare', 120, 'prepared:'),
-            (['python3', '-u', '-I', 'kprep757.py', 'readchain'], 'kprep readchain', 420, 'CHAIN_OK'),
-            (['python3', '-u', '-I', 'kprep757.py', 'write'], 'kprep write', 240, 'WRITE_OK'),
-            (['python3', '-u', '-I', 'kprep757.py', 'caps'], 'kprep caps', 240, 'CAPS_OK'),
+            ([sys.executable, '-u', '-I', 'kprep757.py', 'prepare'], 'kprep prepare', 120, 'prepared:'),
+            ([sys.executable, '-u', '-I', 'kprep757.py', 'readchain'], 'kprep readchain', 420, 'CHAIN_OK'),
+            ([sys.executable, '-u', '-I', 'kprep757.py', 'write'], 'kprep write', 240, 'WRITE_OK'),
+            ([sys.executable, '-u', '-I', 'kprep757.py', 'caps'], 'kprep caps', 240, 'CAPS_OK'),
         ]
         for argv, label, timeout, marker in steps:
             rc, out = self.run(argv, label, timeout)
             if rc != 0 or marker not in out:
                 raise RuntimeError('%s failed (rc=%s, marker %r)' % (label, rc, marker))
 
-        rc, out = self.run(['python3', '-I', 'fd18.py', 'ids'], 'fd18 ids check', 90, quiet=True)
+        rc, out = self.run([sys.executable, '-I', 'fd18.py', 'ids'], 'fd18 ids check', 90, quiet=True)
         if rc != 0 or 'uid 0' not in out:
             raise RuntimeError('root ids check failed')
         eta_done('kprep')
@@ -797,12 +810,12 @@ class Runner:
         # 4. ELF loader + stock elfldr
         eta_begin('elfldr', 40)
         say('STEP: Loading stock elfldr-v0.28 and calling its entry...')
-        rc, out = self.run(['python3', '-u', '-I', 'elfldrrun.py', '--prepare', '--stub'],
+        rc, out = self.run([sys.executable, '-u', '-I', 'elfldrrun.py', '--prepare', '--stub'],
                            'elfldr load + stub', 150)
         if rc != 0 or 'stub result: 0x41414141' not in out or 'readback OK' not in out:
             raise RuntimeError('elfldr load/stub failed')
         say('  [OK] ELF loader + stub verified')
-        rc, out = self.run(['python3', '-u', '-I', 'call_elfldr_saved.py'],
+        rc, out = self.run([sys.executable, '-u', '-I', 'call_elfldr_saved.py'],
                            'elfldr entry (payload_init)', 180)
         if rc != 0 or 'signed=0' not in out:
             raise RuntimeError('elfldr entry failed')
@@ -1024,7 +1037,7 @@ def main():
     ap.add_argument('--attempts', type=int, default=2, help='number of fresh-page attempts (default 2)')
     ap.add_argument('--max-extra-batches', type=int, default=4, help='extra 48-thread tspray batches per page (default 4)')
     ap.add_argument('--boot-timeout', type=int, default=240, help='seconds to wait for bootstrapper/HEN after send (default 240)')
-    ap.add_argument('--host-ip', default=os.environ.get('PS5_HOST_IP', ''), help='Mac LAN IP for host/DNS (auto-detected if omitted)')
+    ap.add_argument('--host-ip', default=os.environ.get('PS5_HOST_IP', ''), help='host LAN IP for host/DNS (auto-detected if omitted)')
     ap.add_argument('--page-timeout', type=int, default=0, help='seconds to wait for a fresh Guide page (0 = unlimited)')
     ap.add_argument('--check', action='store_true', help='run preflight only and exit')
     ap.add_argument('--setup-only', action='store_true', help='start host/fake DNS and print PS5 instructions, then exit')
@@ -1038,7 +1051,7 @@ def main():
             r.detect_ps5()
             ip, host_up, dns_up = r.resolve_host_ip_quiet()
             print('PREFLIGHT OK: work=%s ps5=%s bootstrapper=%s' % (relpath(WORK), r.ps5, relpath(bootstrapper_display())))
-            print('HOST/DNS: mac_ip=%s host.py=%s fakedns=%s' % (ip or '?', 'running' if host_up else 'not running', 'running' if dns_up else 'not running'))
+            print('HOST/DNS: host_ip=%s host.py=%s fakedns=%s' % (ip or '?', 'running' if host_up else 'not running', 'running' if dns_up else 'not running'))
             if r.hen_up():
                 print('WARNING: AniketosHEN appears already loaded on 5055/9048; unload before a full run.')
             return 0
