@@ -140,8 +140,16 @@ runner always resets `beacon/cn.js` to idle before exiting.
 | `working-set/v19/` | Parked-thread/kernel-call drivers and channel helpers |
 | `certs/README.md` | Certificate generation note (no private key shipped) |
 | `14.10.md` | 14.10-specific flow and caveats |
+| `AGENTS.md` | Safe step-by-step instructions for AI assistants to set up and guide a run |
 | `CREDITS.md` | Research and component credits |
 | `UPSTREAM.md` | Upstream sources and vendored files |
+
+## AI-assisted setup
+
+Point your AI assistant at [`AGENTS.md`](AGENTS.md) for safe, step-by-step
+setup instructions: prerequisite checks, starting the local host/DNS, guiding
+the PS5 DNS/User's Guide steps, and running the chain only after you confirm
+the console is ready.
 
 ---
 
