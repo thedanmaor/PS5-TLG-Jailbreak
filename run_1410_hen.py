@@ -552,7 +552,7 @@ class Runner:
             # Use EncodedCommand (UTF-16LE base64) so subprocess quoting can't mangle it.
             import base64
             # Double-quoted "`t" is required for PS to emit a real tab (single quotes keep it literal).
-            ps_src = 'Get-CimInstance Win32_Process | ForEach-Object { "{0}`t{1}" -f $_.ProcessId, $_.CommandLine }'
+            ps_src = 'Get-CimInstance Win32_Process | ForEach-Object { "{0}`t{1}" -f $_.ProcessId, ([string]$_.CommandLine) }'
             enc = base64.b64encode(ps_src.encode('utf-16le')).decode('ascii')
             try:
                 r = subprocess.run(['powershell', '-NoProfile', '-NonInteractive', '-EncodedCommand', enc],
@@ -571,6 +571,7 @@ class Runner:
                 pid = int(pid_s)
                 if pid == os.getpid():
                     continue
+                cmd = cmd or ''
                 if needle in cmd and 'run_1410_hen' not in cmd:
                     pids.append((pid, cmd))
             return pids
@@ -776,10 +777,14 @@ class Runner:
             if not DNS_CONF.is_file():
                 DNS_CONF.parent.mkdir(parents=True, exist_ok=True)
                 DNS_CONF.write_text('A manuals.playstation.net %s\n' % self.mac_ip, encoding='utf8')
-            say('  fake DNS not running; starting fakedns.py on UDP 53...')
+            say('  fake DNS not running; starting fakedns.py...')
             lf = open(HOST_LOG, 'ab')
             try:
-                p2 = subprocess.Popen([sys.executable, '-u', str(DNS_SCRIPT), '-c', str(DNS_CONF), '-p', '53'],
+                dns_args = [sys.executable, '-u', str(DNS_SCRIPT), '-c', str(DNS_CONF),
+                            '-p', os.environ.get('PS5_DNS_PORT', '53')]
+                if os.name == 'nt':
+                    dns_args += ['-i', self.mac_ip]
+                p2 = subprocess.Popen(dns_args,
                                       cwd=str(ROOT), stdout=lf, stderr=subprocess.STDOUT,
                                       start_new_session=True)
             finally:
