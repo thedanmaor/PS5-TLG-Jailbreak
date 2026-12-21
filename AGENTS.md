@@ -118,8 +118,10 @@ python3 run_1410_hen.py --page-timeout 1800
   and ETA. Full driver output goes to
   `working-set/v19/work/orchestrator-<stamp>.log`. Use `--verbose` only when
   debugging and avoid dumping raw memory details to the user unless needed.
-- If it fails and waits for a fresh page, ask the user to close and reopen
-  User's Guide, then let the runner continue. Do not manually edit `cn.js`.
+- If it fails and waits for a fresh page, ask the user to fully close and
+  reopen User's Guide (not just reload), then let the runner continue. If the
+  new page still stops at `CAL_ADD_TABLE_REPLACED`, ask the user to reboot the
+  console and open User's Guide again. Do not manually edit `cn.js`.
 - The runner always resets `beacon/cn.js` to `/* none */\n` on exit and stops
   the host/fake-DNS processes it manages.
 - After HEN verifies, the default run also installs the offline
@@ -166,6 +168,6 @@ Tell the user:
 | `host: 443` / UDP 53 bind failure | Ask the user before using `sudo`, stopping `systemd-resolved`, or configuring a redirect; Docker publishes those ports automatically. |
 | `AniketosHEN already appears loaded` | Ask the user to unload via Toolbox → AniketosHEN → Unload, then reopen User's Guide. |
 | Guide page never answers | Confirm PS5 DNS primary is the host LAN IP, secondary `0.0.0.0`; firewall allows UDP 53/TCP 443/TCP 8444; reopen User's Guide. |
-| Attempt failed / timed out | Ensure `beacon/cn.js` is `/* none */\n`; reopen User's Guide for a fresh page; retry without rebooting. |
+| Attempt failed / timed out | Ensure `beacon/cn.js` is `/* none */\n`; fully close/reopen User's Guide for a fresh page; retry. If it stops at `CAL_ADD_TABLE_REPLACED`, reboot and open User's Guide again. |
 | 5055 closed after Rest Mode | Toggle Connect web server in Toolbox once. |
 | `--verbose` needed | Use it only for diagnosis; summarize high-level errors back to the user. |

@@ -152,6 +152,13 @@ log under `working-set/v19/work/`.
 Do not close, reload, or navigate the Guide while the runner is working. The
 runner always resets `beacon/cn.js` to idle before exiting.
 
+Reliability depends on the WebContent heap layout. A first fresh Guide page can
+reach kernel R/W and then a later reload in the same browser process can still
+stop at `CAL_ADD_TABLE_REPLACED` (the sprayed string and fake font table no
+longer line up). For another attempt, fully close the User's Guide app and
+reopen it (not just reload); if the fresh page still fails, reboot the console
+and open User's Guide again.
+
 ### Offline home-screen tile (untethered after install)
 
 By default, after HEN verification the runner also installs and caches a

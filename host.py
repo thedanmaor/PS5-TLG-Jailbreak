@@ -214,7 +214,11 @@ class RequestHandler(http.server.SimpleHTTPRequestHandler):
         if not ok:
             parts = ["127", "0", "0", "1"]
         literal = ", ".join(str(int(p)) for p in parts).ljust(18)
-        raw = raw.replace(b"192, 0, 2, 1      ", literal.encode("ascii"), 1)
+        marker = b"192, 0, 2, 1      "
+        if len(literal) != len(marker) or raw.count(marker) != 1:
+            self.send_error(500, "payload host slot mismatch")
+            return
+        raw = raw.replace(marker, literal.encode("ascii"), 1)
         self.send_response(200)
         self.send_header("Content-type", "application/javascript")
         self.send_header("Content-Length", str(len(raw)))
