@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en" manifest="/cache.appcache">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+<title>TLG's Jailbreak — saving offline page</title>
+<style>
+  html, body { min-height: 100%; margin: 0; background: #131416; color: #e8e8e8; font-family: system-ui, sans-serif; }
+  main { max-width: 42rem; margin: 0 auto; padding: 3rem 1.5rem; text-align: center; }
+  h1 { font-size: 2rem; margin: 0 0 0.75rem; }
+  #status { font-size: 1.25rem; min-height: 2rem; color: #b8f5c8; }
+  .bar { height: 0.75rem; margin: 1.25rem 0; background: #2a2d33; border-radius: 999px; overflow: hidden; }
+  #fill { height: 100%; width: 0%; background: #b8f5c8; transition: width 0.15s linear; }
+  #detail { color: #c1c2c5; font-size: 0.95rem; line-height: 1.5; }
+</style>
+</head>
+<body>
+<main>
+  <h1>TLG's Jailbreak</h1>
+  <p id="status" role="status">Saving the offline page for the Home screen tile…</p>
+  <div class="bar"><div id="fill"></div></div>
+  <p id="detail">Keep this page open until it says the offline page is saved.</p>
+</main>
+<script>
+(function () {
+  var status = document.getElementById('status');
+  var fill = document.getElementById('fill');
+  var detail = document.getElementById('detail');
+  var cache = window.applicationCache;
+  var finished = false;
+  var loaded = 0;
+
+  function fail(why) {
+    if (finished) return;
+    finished = true;
+    status.textContent = 'Offline cache failed';
+    detail.textContent = String(why && why.message ? why.message : why);
+    var text = String(why && why.message ? why.message : why) + ' status=' + (cache ? cache.status : 'none') + ' files=' + loaded;
+    fetch('/failed?why=' + encodeURIComponent(text), { cache: 'no-store' }).catch(function () {});
+  }
+
+  function done() {
+    if (finished) return;
+    fetch('/__complete__', { cache: 'no-store' }).then(function (r) {
+      if (!r.ok) throw new Error('marker ' + r.status);
+      return r.text();
+    }).then(function (marker) {
+      var version = marker.trim();
+      if (!version) throw new Error('empty marker');
+      return fetch('/cached?v=' + encodeURIComponent(version), { cache: 'no-store' });
+    }).then(function (r) {
+      if (!r.ok) throw new Error('cached ' + r.status);
+      finished = true;
+      fill.style.width = '100%';
+      status.textContent = 'Offline page saved. You may close this page.';
+      detail.textContent = "The TLG's Jailbreak tile on the Home screen is ready to use offline.";
+    }).catch(fail);
+  }
+
+  if (!cache) {
+    fail('no applicationCache');
+    return;
+  }
+
+  cache.addEventListener('progress', function (e) {
+    loaded = e.loaded || loaded + 1;
+    if (!e.lengthComputable || !e.total) return;
+    var p = Math.round(e.loaded * 100 / e.total);
+    fill.style.width = p + '%';
+    status.textContent = 'Saving the offline page… ' + p + '%';
+  });
+  cache.addEventListener('cached', done);
+  cache.addEventListener('noupdate', done);
+  cache.addEventListener('updateready', function () {
+    try { cache.swapCache(); } catch (e) {}
+    done();
+  });
+  cache.addEventListener('error', function () {
+    if (finished) return;
+    if (location.search.indexOf('retry=1') < 0) {
+      finished = true;
+      setTimeout(function () {
+        location.replace(location.pathname + '?retry=1');
+      }, 1500);
+      return;
+    }
+    fail('cache error');
+  });
+  cache.addEventListener('obsolete', function () { fail('obsolete'); });
+  if (cache.status === cache.IDLE || cache.status === cache.UPDATEREADY) done();
+})();
+</script>
+</body>
+</html>

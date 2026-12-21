@@ -51,8 +51,9 @@ python3 run_1410_hen.py --check
   `python3 scripts/docker_run.py --check`, then `--setup-only` / full run.
   The wrapper detects the host LAN IP (asking Windows from WSL), publishes
   UDP 53 and TCP 443/8444, and bind-mounts the repo at `/app`.
-- `--check` must print `PREFLIGHT OK` and show host/DNS status. It also checks
-  that `/tmp/v19` points at this checkout and creates that symlink if needed.
+- `--check` must print `PREFLIGHT OK` and show host/DNS status, plus the
+  standalone tile installer/kstuff preflight info. It also checks that
+  `/tmp/v19` points at this checkout and creates that symlink if needed.
 - The first send auto-unpacks
   `artifacts/aniketoshen-1400/bootstrapper.elf.lzma` to
   `bootstrapper.elf` (about 46 MB; SHA-1 is checked).
@@ -119,7 +120,14 @@ python3 run_1410_hen.py --page-timeout 1800
   debugging and avoid dumping raw memory details to the user unless needed.
 - If it fails and waits for a fresh page, ask the user to close and reopen
   User's Guide, then let the runner continue. Do not manually edit `cn.js`.
-- The runner always resets `beacon/cn.js` to `/* none */\n` on exit.
+- The runner always resets `beacon/cn.js` to `/* none */\n` on exit and stops
+  the host/fake-DNS processes it manages.
+- After HEN verifies, the default run also installs the offline
+  **TLG's Jailbreak** tile (`TLGJ14101`) and uploads the bootstrapper + no-TF
+  kstuff payload to `/data/homebrew/TLG-Tile/`. A short-lived PS5 browser page
+  may open to save the offline AppCache; wait for the runner to report
+  `[DONE] offline tile ready`. If HEN is already running and only the tile
+  needs updating, use `python3 run_1410_hen.py --tile-only`.
 
 ## 5. Confirm success
 
@@ -132,8 +140,10 @@ A successful run ends with `[DONE] HEN READY ...` and reports:
 
 Tell the user:
 
-- HEN is **per-boot**; a cold reboot loses it and requires re-running the
-  runner.
+- HEN is **per-boot**; a cold reboot loses it. After the offline tile is
+  installed, the user can open **TLG's Jailbreak** on the home screen and press
+  **Jailbreak** to reload the chain offline (no host PC/DNS); otherwise rerun
+  the runner.
 - Rest Mode preserves the HEN daemon/ShellUI on the tested path. If the
   Connect web server on 5055 does not answer after resume, toggle the
   Connect/Toolbox web server once.

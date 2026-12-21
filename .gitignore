@@ -13,3 +13,5 @@ working-set/v19/work/*-state.json
 working-set/v19/work/boot.json
 artifacts/aniketoshen-1400/bootstrapper.elf
 artifacts/aniketoshen-1400/bootstrapper.elf.tmp
+work/TLG-Tile/build/
+work/TLG-Tile/**/__pycache__/

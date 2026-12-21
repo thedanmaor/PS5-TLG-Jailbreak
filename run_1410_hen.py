@@ -14,7 +14,9 @@ What it does on one fresh User's Guide WebContent page:
   4. runs kprep757.py prepare -> readchain -> write -> caps (and verifies ids),
   5. loads stock elfldr-v0.28 with fulljit, runs the stub, enters elfldr,
   6. waits for TCP 9021, sends bootstrapper.elf (keeping the log socket open),
-  7. waits for AniketosHEN web API 5055 / control 9048 and reports status.
+  7. waits for AniketosHEN web API 5055 / control 9048 and reports status,
+  8. installs/uploads the standalone offline TLG tile + kstuff payload via the
+     HEN API and socksrv 9021, then waits for the offline cache marker.
 
 Prerequisites on the host:
   * this repository checked out locally (the runner creates /tmp/v19 -> working-set/v19)
@@ -43,10 +45,13 @@ import lzma
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -58,6 +63,18 @@ HOST_LOG = ROOT / 'host.log'
 CMD_FILE = ROOT / 'beacon' / 'cn.js'
 BOOTSTRAPPER = ROOT / 'artifacts' / 'aniketoshen-1400' / 'bootstrapper.elf'
 BOOTSTRAPPER_LZMA = Path(str(BOOTSTRAPPER) + '.lzma')
+TILE_ROOT = ROOT / 'work' / 'TLG-Tile'
+TILE_ELF = TILE_ROOT / 'dist' / 'tlg-tile-installer.elf'
+TILE_TITLE_ID = 'TLGJ14101'
+TILE_PORT = 18194
+TILE_REMOTE_DIR = '/data/homebrew/TLG-Tile'
+TILE_INSTALLER_REMOTE = TILE_REMOTE_DIR + '/tile-installer.elf'
+TILE_BOOTSTRAPPER_REMOTE = TILE_REMOTE_DIR + '/bootstrapper.elf'
+TILE_KSTUFF = ROOT / 'artifacts' / 'kstuff' / 'kstuff-ng-14.10-notf-fpkgp2.elf'
+TILE_KSTUFF_REMOTE = TILE_REMOTE_DIR + '/kstuff.elf'
+TILE_DATA_DIR = '/data/TLG-Tile'
+TILE_READY_REMOTE = TILE_DATA_DIR + '/ready'
+TILE_LOG_REMOTE = TILE_DATA_DIR + '/tile.log'
 HOST_PY = ROOT / 'host.py'
 DNS_SCRIPT = ROOT / 'scripts' / 'fakedns.py'
 DNS_CONF = ROOT / 'config' / 'dns.conf'
@@ -65,6 +82,11 @@ ORCH_STATE = WORK / 'orchestrator-state.json'
 IDLE = '/* none */\n'
 REQUIRED_PAGES = 19                 # 12 readchain + 3 write + 4 caps
 TARGET_PAGES = 20                   # one spare where possible
+
+try:
+    TILE_VERSION = (TILE_ROOT / 'VERSION').read_text(encoding='utf8').strip() or '1.0.0'
+except Exception:
+    TILE_VERSION = '1.0.0'
 
 ALIVE_RE = re.compile(r'\[LOG\] beacon CN (\S+) ALIVE after the plan; run (\S+);')
 PONG_RE = re.compile(r'PONG from page (\S+) \(run (\S+)\)')
@@ -78,6 +100,7 @@ ETA_PLAN = [
     ('tcp9021', 20),
     ('boot', 60),
     ('verify', 30),
+    ('tile', 45),
 ]
 
 BANNER = r"""
@@ -248,6 +271,10 @@ class Runner:
         self.attempted_runs = set()
         self.current_run = None
         self.current_tag = None
+        self.host_proc = None
+        self.dns_proc = None
+        self.tile_ok = True
+        self.tile_error = ''
 
     def log_raw(self, text):
         if self.logf:
@@ -434,6 +461,8 @@ class Runner:
             (WORK / 'console').mkdir(parents=True, exist_ok=True)
         except Exception as e:
             problems.append('could not create %s: %s' % (relpath(WORK / 'console'), e))
+        for x in self.preflight_tile(strict=False):
+            problems.append(x)
         if not HOST_LOG.exists():
             say('NOTE: %s does not exist yet; it will be created when host.py starts.' % relpath(HOST_LOG))
         if problems:
@@ -441,6 +470,21 @@ class Runner:
             for p in problems:
                 print('  - ' + p, flush=True)
             raise SystemExit(2)
+
+    def preflight_tile(self, strict=True):
+        problems = []
+        if not TILE_ELF.is_file():
+            problems.append('missing tile installer %s (build work/TLG-Tile: make)' % relpath(TILE_ELF))
+        if not TILE_KSTUFF.is_file():
+            problems.append('missing kstuff payload %s' % relpath(TILE_KSTUFF))
+        if not BOOTSTRAPPER.is_file() and not BOOTSTRAPPER_LZMA.is_file():
+            problems.append('missing bootstrapper %s(.lzma)' % relpath(BOOTSTRAPPER))
+        if problems and strict:
+            print('TILE PREFLIGHT FAILED:', flush=True)
+            for x in problems:
+                print('  - ' + x, flush=True)
+            raise SystemExit(2)
+        return problems
 
     def resolve_host_ip_quiet(self):
         """For --check only: show host/DNS status without starting anything."""
@@ -480,6 +524,58 @@ class Runner:
             if needle in cmd and 'run_1410_hen' not in cmd:
                 pids.append((pid, cmd))
         return pids
+
+    def stop_host_dns(self):
+        """Stop the repo's host.py and fakedns.py processes."""
+        targets = []
+        for needle in ('host.py', 'fakedns.py'):
+            for pid, cmd in self.find_procs(needle):
+                if pid not in targets:
+                    targets.append(pid)
+        for proc in (self.dns_proc, self.host_proc):
+            if proc is not None and proc.poll() is None and proc.pid not in targets:
+                targets.append(proc.pid)
+        if not targets:
+            self.host_proc = None
+            self.dns_proc = None
+            return
+        say('STEP: Stopping host.py + fakedns.py...')
+        for pid in targets:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            except Exception:
+                pass
+        deadline = time.time() + 2.0
+        alive = list(targets)
+        while time.time() < deadline:
+            still = []
+            for pid in alive:
+                try:
+                    os.kill(pid, 0)
+                    still.append(pid)
+                except OSError:
+                    pass
+            alive = still
+            if not alive:
+                break
+            time.sleep(0.1)
+        for pid in alive:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except Exception:
+                pass
+        for proc in (self.dns_proc, self.host_proc):
+            if proc is None:
+                continue
+            try:
+                proc.wait(timeout=1)
+            except Exception:
+                pass
+        self.host_proc = None
+        self.dns_proc = None
+        say('  [OK] host.py + fakedns.py stopped')
 
     def read_dns_conf(self):
         try:
@@ -617,6 +713,7 @@ class Runner:
                                       start_new_session=True)
             finally:
                 lf.close()
+            self.dns_proc = p2
             time.sleep(1.0)
             if p2.poll() is not None:
                 raise RuntimeError('fakedns.py exited during startup; see %s' % HOST_LOG)
@@ -738,6 +835,256 @@ class Runner:
         json.dump({}, open(WORK / 'kprep-state.json', 'w'), indent=1)
         say('state backed up to %s; run65/kprep reset' % relpath(backup))
 
+    def hen_api(self, method, path, obj=None, raw_data=None, headers=None, timeout=30):
+        if not self.ps5:
+            raise RuntimeError('console IP unknown; pass --ps5 <console-ip>')
+        url = 'http://%s:5055%s' % (self.ps5, path)
+        h = {
+            'Origin': 'http://%s:5055' % self.ps5,
+            'Referer': 'http://%s:5055/' % self.ps5,
+            'User-Agent': 'run_1410_hen.py',
+        }
+        if headers:
+            h.update(headers)
+        if method not in ('GET', 'HEAD'):
+            h.setdefault('X-AK', '1')
+        data = raw_data
+        if data is None and obj is not None:
+            data = json.dumps(obj).encode('utf8')
+            h.setdefault('Content-Type', 'application/json')
+        req = urllib.request.Request(url, data=data, headers=h, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                body = r.read()
+        except urllib.error.HTTPError as e:
+            body = e.read()
+            detail = 'HTTP %s' % e.code
+            try:
+                j = json.loads(body.decode('utf8', 'replace'))
+                err = j.get('error') if isinstance(j, dict) else None
+                if isinstance(err, dict):
+                    detail += ' %s: %s' % (err.get('code', ''), err.get('message', ''))
+            except Exception:
+                pass
+            self.log_raw('\n$ HEN %s %s -> %s\n' % (method, path, detail))
+            raise RuntimeError(detail)
+        except Exception as e:
+            self.log_raw('\n$ HEN %s %s -> error %s\n' % (method, path, e))
+            raise RuntimeError(str(e))
+        self.log_raw('\n$ HEN %s %s -> %d bytes\n' % (method, path, len(body)))
+        if not body:
+            return {}
+        try:
+            return json.loads(body.decode('utf8', 'replace'))
+        except Exception as e:
+            raise RuntimeError('bad JSON response from HEN API: %s' % e)
+
+    def hen_stat(self, path, timeout=10):
+        q = urllib.parse.quote(path, safe='')
+        try:
+            j = self.hen_api('GET', '/api/v1/files/stat?path=' + q, timeout=timeout)
+        except RuntimeError as e:
+            if 'HTTP 404' in str(e) or 'not_found' in str(e):
+                return None
+            raise
+        d = j.get('data') if isinstance(j, dict) else None
+        return d if isinstance(d, dict) else None
+
+    def hen_get_text(self, path, maxlen=16384, timeout=8):
+        q = urllib.parse.quote(path, safe='')
+        try:
+            j = self.hen_api('GET', '/api/v1/files/text?path=%s&max=%d' % (q, maxlen), timeout=timeout)
+        except RuntimeError as e:
+            if 'HTTP 404' in str(e) or 'not_found' in str(e):
+                return ''
+            raise
+        d = j.get('data') if isinstance(j, dict) else None
+        return d.get('text', '') if isinstance(d, dict) else ''
+
+    def hen_delete_paths(self, paths):
+        j = self.hen_api('POST', '/api/v1/files/delete', obj={'paths': paths}, timeout=30)
+        d = j.get('data') if isinstance(j, dict) else None
+        job = d.get('job') if isinstance(d, dict) else None
+        if not job:
+            return
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            stj = self.hen_api('GET', '/api/v1/files/jobs/' + urllib.parse.quote(str(job), safe=''))
+            sd = stj.get('data') if isinstance(stj, dict) else {}
+            state = str(sd.get('state', '') if isinstance(sd, dict) else '')
+            if state == 'ok':
+                return
+            if state in ('error', 'failed', 'cancelled'):
+                raise RuntimeError('delete job %s failed: %s' % (job, sd))
+            time.sleep(0.4)
+        raise RuntimeError('delete job %s timed out' % job)
+
+    def hen_delete_if_exists(self, path):
+        if self.hen_stat(path) is None:
+            return False
+        self.hen_delete_paths([path])
+        for _ in range(10):
+            if self.hen_stat(path) is None:
+                return True
+            time.sleep(0.3)
+        raise RuntimeError('refusing overwrite: could not delete existing %s' % path)
+
+    def hen_ensure_dir(self, path):
+        cur = ''
+        for part in [p for p in path.split('/') if p]:
+            cur += '/' + part
+            if self.hen_stat(cur) is not None:
+                continue
+            try:
+                self.hen_api('POST', '/api/v1/files/mkdir', obj={'path': cur}, timeout=20)
+            except RuntimeError as e:
+                if 'exists' in str(e).lower():
+                    continue
+                raise
+
+    def hen_upload(self, local_path, remote_dir, remote_name):
+        remote_path = remote_dir.rstrip('/') + '/' + remote_name
+        self.hen_ensure_dir(remote_dir)
+        if self.hen_stat(remote_path) is not None:
+            self.hen_delete_if_exists(remote_path)
+        data = local_path.read_bytes()
+        q = urllib.parse.quote
+        upath = '/api/v1/files/upload?dir=%s&name=%s' % (q(remote_dir, safe=''), q(remote_name, safe=''))
+        headers = {
+            'Content-Type': 'application/octet-stream',
+            'X-Filename': q(remote_name, safe=''),
+        }
+        say('  uploading %s (%d bytes) -> %s' % (local_path.name, len(data), remote_path))
+        j = self.hen_api('POST', upath, raw_data=data, headers=headers, timeout=180)
+        self.log_raw('  upload response: %s\n' % json.dumps(j)[:500])
+        st = self.hen_stat(remote_path)
+        if st is None:
+            for _ in range(10):
+                time.sleep(0.3)
+                st = self.hen_stat(remote_path)
+                if st is not None:
+                    break
+        if st is None:
+            raise RuntimeError('uploaded %s is not visible on the console' % remote_path)
+        size = st.get('size')
+        if isinstance(size, int) and size != len(data):
+            raise RuntimeError('uploaded %s size mismatch: console=%s local=%d' % (remote_path, size, len(data)))
+
+    def launch_socksrv(self, remote_path, extra_args=''):
+        if not self.ps5:
+            raise RuntimeError('console IP unknown; pass --ps5 <console-ip>')
+        if not self.port_open(9021, 1.5):
+            raise RuntimeError('TCP 9021 (ELF loader) is not open; cannot launch %s' % remote_path)
+        target = remote_path + '?pipe=0'
+        if extra_args:
+            target += '&args=' + urllib.parse.quote(extra_args, safe='=-')
+        s = socket.socket()
+        s.settimeout(5)
+        chunks = []
+        try:
+            s.connect((self.ps5, 9021))
+            req = ('GET %s HTTP/1.1\r\nHost: %s:9021\r\nConnection: close\r\n\r\n' % (target, self.ps5)).encode('ascii')
+            s.sendall(req)
+            s.settimeout(3)
+            total = 0
+            while total < 4096:
+                try:
+                    chunk = s.recv(1024)
+                except socket.timeout:
+                    break
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                total += len(chunk)
+        except Exception as e:
+            raise RuntimeError('socksrv 9021 launch failed: %s' % e)
+        finally:
+            try:
+                s.close()
+            except Exception:
+                pass
+        resp = b''.join(chunks).decode('utf8', 'replace')
+        self.log_raw('\n$ socksrv GET %s -> %r\n' % (target, resp[:400]))
+        if '[elfldr.elf] Error' in resp or 'Unknown payload format' in resp:
+            raise RuntimeError('socksrv rejected %s: %s' % (remote_path, resp.strip()[:160]))
+
+    @staticmethod
+    def parse_kv(text):
+        out = {}
+        for line in (text or '').splitlines():
+            if '=' in line:
+                k, v = line.split('=', 1)
+                out[k.strip()] = v.strip()
+        return out
+
+    def install_tile_phase(self):
+        try:
+            problems = self.preflight_tile(strict=False)
+            if problems:
+                raise RuntimeError('; '.join(problems))
+            if not self.ps5:
+                self.detect_ps5()
+            if not self.ps5:
+                raise RuntimeError('console IP unknown; pass --ps5 <console-ip>')
+            if not self.port_open(5055, 1.5):
+                raise RuntimeError('HEN API 5055 is not reachable')
+            say('STEP: Installing standalone offline tile (%s on 127.0.0.1:%d)...' % (TILE_TITLE_ID, TILE_PORT))
+            self.hen_ensure_dir(TILE_REMOTE_DIR)
+            self.hen_delete_if_exists(TILE_READY_REMOTE)
+            boot_path = resolve_bootstrapper()
+            local_boot_size = boot_path.stat().st_size
+            boot_stat = self.hen_stat(TILE_BOOTSTRAPPER_REMOTE)
+            if boot_stat is not None and isinstance(boot_stat.get('size'), int) and \
+                    boot_stat.get('size') == local_boot_size:
+                say('  bootstrapper already present at %s (%d bytes)' % (TILE_BOOTSTRAPPER_REMOTE, local_boot_size))
+            else:
+                self.hen_upload(boot_path, TILE_REMOTE_DIR, 'bootstrapper.elf')
+            self.hen_upload(TILE_ELF, TILE_REMOTE_DIR, 'tile-installer.elf')
+            self.hen_upload(TILE_KSTUFF, TILE_REMOTE_DIR, 'kstuff.elf')
+            nonce = os.urandom(8).hex()
+            self.launch_socksrv(TILE_INSTALLER_REMOTE, '--nonce=' + nonce)
+            say('  installer launched; waiting for offline page cache marker...')
+            timeout = getattr(self.args, 'tile_timeout', 120)
+            deadline = time.time() + timeout
+            started = time.time()
+            last_note = time.time()
+            marker = {}
+            while time.time() < deadline:
+                text = self.hen_get_text(TILE_READY_REMOTE, 8192)
+                marker = self.parse_kv(text)
+                if marker.get('nonce') == nonce and marker.get('status') in ('ready', 'error', 'timeout'):
+                    break
+                if time.time() - last_note > 10:
+                    last_note = time.time()
+                    say('  ... waiting for tile installer (%s elapsed)' % fmt_secs(time.time() - started))
+                time.sleep(2)
+            else:
+                marker = {}
+            log_tail = ''
+            try:
+                log_tail = self.hen_get_text(TILE_LOG_REMOTE, 16384)
+            except Exception:
+                pass
+            if log_tail:
+                self.log_raw('\n--- tile.log ---\n' + log_tail + '\n')
+                if getattr(self.args, 'verbose', False):
+                    for line in log_tail.splitlines()[-20:]:
+                        print('    tile| ' + line[:220], flush=True)
+            if not marker:
+                raise RuntimeError('tile installer did not report ready within %ss' % timeout)
+            if marker.get('status') != 'ready' or marker.get('cached') != '1':
+                raise RuntimeError('tile installer status=%s cached=%s reason=%s' % (
+                    marker.get('status'), marker.get('cached'), marker.get('reason')))
+            if marker.get('registered') != '1':
+                raise RuntimeError('tile registered flag is %s' % marker.get('registered'))
+            say('  [OK] tile %s installed and offline page cached (v%s)' % (TILE_TITLE_ID, TILE_VERSION))
+            if marker.get('bootstrapper') != '1':
+                say('  WARN: bootstrapper was not present at %s when the installer ran' % TILE_BOOTSTRAPPER_REMOTE)
+            return True
+        except Exception as e:
+            self.tile_error = str(e)
+            return False
+
     def attempt(self):
         pong = self.wait_for_page(False)
         self.current_tag = pong['tag']
@@ -847,6 +1194,14 @@ class Runner:
         self.verify_hen()
         eta_done('verify')
         self.save_orch_state('success')
+        eta_begin('tile', 45)
+        self.tile_ok = self.install_tile_phase()
+        eta_done('tile')
+        if self.tile_ok:
+            say('[DONE] offline tile ready — reopen TLG\'s Jailbreak on Home after reboot')
+        else:
+            say('[WARN] tile install failed: %s' % (self.tile_error or 'unknown'))
+            say('       HEN is running; fix the issue and rerun with --tile-only')
         elapsed = time.time() - ETA['start']
         eta_stop()
         say('[DONE] total elapsed: %s' % fmt_secs(elapsed))
@@ -998,7 +1353,7 @@ class Runner:
                 say('=== attempt %d/%d ===' % (i, attempts))
                 try:
                     self.attempt()
-                    return 0
+                    return 0 if self.tile_ok else 5
                 except Exception as e:
                     self.reset_cmd()
                     eta_stop()
@@ -1017,6 +1372,7 @@ class Runner:
                         return 1
         finally:
             self.reset_cmd()
+            self.stop_host_dns()
             if self.logf:
                 self.logf.close()
 
@@ -1031,6 +1387,36 @@ class Runner:
         return 0
 
 
+    def tile_only(self):
+        self.logf = open(self.log_path, 'w', encoding='utf8')
+        self.load_orch_state()
+        self.detect_ps5()
+        try:
+            say('STEP: Checking tile installer files...')
+            problems = self.preflight_tile(strict=False)
+            if problems:
+                raise RuntimeError('; '.join(problems))
+            say('  [OK] tile installer + bootstrapper present')
+            if not self.ps5:
+                raise RuntimeError('console IP unknown; pass --ps5 <console-ip>')
+            if not self.port_open(5055, 1.5):
+                raise RuntimeError('HEN API 5055 is not reachable (is AniketosHEN running?)')
+            say('[OK] AniketosHEN API reachable on %s:5055' % self.ps5)
+            if not self.install_tile_phase():
+                say('TILE INSTALL FAILED: %s' % (self.tile_error or 'unknown'))
+                say('full log: %s' % relpath(self.log_path))
+                return 1
+            say('[DONE] offline tile ready — reopen TLG\'s Jailbreak on Home after reboot')
+            say('full log: %s' % relpath(self.log_path))
+            return 0
+        except Exception as e:
+            say('TILE INSTALL FAILED: %s' % e)
+            return 1
+        finally:
+            if self.logf:
+                self.logf.close()
+
+
 def main():
     ap = argparse.ArgumentParser(description='One-shot PS5 14.10 AniketosHEN runner (v19 parked-thread path)')
     ap.add_argument('--ps5', default=os.environ.get('PS5_CONSOLE_IP', ''), help='console IP (auto-detected from host.log/TLS if omitted)')
@@ -1041,6 +1427,8 @@ def main():
     ap.add_argument('--page-timeout', type=int, default=0, help='seconds to wait for a fresh Guide page (0 = unlimited)')
     ap.add_argument('--check', action='store_true', help='run preflight only and exit')
     ap.add_argument('--setup-only', action='store_true', help='start host/fake DNS and print PS5 instructions, then exit')
+    ap.add_argument('--tile-only', action='store_true', help='install/update the offline Home tile on an already-HEN console, then exit')
+    ap.add_argument('--tile-timeout', type=int, default=120, help='seconds to wait for tile installer ready marker (default 120)')
     ap.add_argument('--verbose', action='store_true', help='also print driver/boot output (default: high-level progress only)')
     args = ap.parse_args()
     print_banner()
@@ -1052,14 +1440,20 @@ def main():
             ip, host_up, dns_up = r.resolve_host_ip_quiet()
             print('PREFLIGHT OK: work=%s ps5=%s bootstrapper=%s' % (relpath(WORK), r.ps5, relpath(bootstrapper_display())))
             print('HOST/DNS: host_ip=%s host.py=%s fakedns=%s' % (ip or '?', 'running' if host_up else 'not running', 'running' if dns_up else 'not running'))
+            print('TILE: installer=%s title_id=%s port=%d version=%s' % (relpath(TILE_ELF) if TILE_ELF.is_file() else 'MISSING', TILE_TITLE_ID, TILE_PORT, TILE_VERSION))
             if r.hen_up():
                 print('WARNING: AniketosHEN appears already loaded on 5055/9048; unload before a full run.')
             return 0
+        if args.tile_only:
+            return r.tile_only()
         if args.setup_only:
             return r.setup_only()
         return r.run_all()
     except SystemExit:
         raise
+    except KeyboardInterrupt:
+        print('\nStopped.', flush=True)
+        return 130
     except Exception as e:
         print('ERROR: %s' % e, file=sys.stderr)
         return 1

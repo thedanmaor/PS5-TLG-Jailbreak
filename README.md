@@ -98,6 +98,11 @@ adapter), and publishes `UDP 53 -> 5353`, `TCP 443 -> 8443`, and
 unprivileged ports. Allow those host ports through the firewall and make sure
 nothing else (for example `systemd-resolved` on Linux) owns UDP 53.
 
+The default run also installs the offline **TLG's Jailbreak** tile and
+kstuff payload; the repo is bind-mounted so the tile files are available
+without extra image changes. `--tile-only` and `--tile-timeout` are passed
+through to the runner.
+
 - On Windows, Docker Desktop is the easiest path; it publishes the ports on
   the Windows LAN interfaces. Docker Engine inside WSL2 needs WSL2 mirrored
   networking (or a `netsh portproxy` rule) so the PS5 can reach the ports.
@@ -124,6 +129,7 @@ python3 run_1410_hen.py --ps5 <console-ip>
 python3 run_1410_hen.py --host-ip <host-lan-ip>
 python3 run_1410_hen.py --attempts 1 --max-extra-batches 4
 python3 run_1410_hen.py --page-timeout 1800
+python3 run_1410_hen.py --tile-only     # install/update the offline tile when HEN is already up
 python3 run_1410_hen.py --verbose       # include raw driver/boot output
 ```
 
@@ -146,15 +152,41 @@ log under `working-set/v19/work/`.
 Do not close, reload, or navigate the Guide while the runner is working. The
 runner always resets `beacon/cn.js` to idle before exiting.
 
+### Offline home-screen tile (untethered after install)
+
+By default, after HEN verification the runner also installs and caches a
+standalone **TLG's Jailbreak** home-screen tile (`TLGJ14101`, local port 18194)
+and uploads the fixed HEN bootstrapper + no-TF kstuff payload under
+`/data/homebrew/TLG-Tile/`. The runner reports `[DONE] offline tile ready` when
+the tile is registered and its browser AppCache is saved.
+
+After that, no host PC, DNS server, or network connection is needed:
+
+1. Reboot the PS5.
+2. Open the **TLG's Jailbreak** tile on the home screen.
+3. Press **Jailbreak** on the red/black TLG launcher.
+4. The cached page runs the exploit chain, starts AniketosHEN, then loads
+   kstuff and its FPKG patch, and stops at **HEN READY**.
+
+The tile survives reboots and can be refreshed while HEN is already running
+with `python3 run_1410_hen.py --tile-only` (it needs TCP 9021 from a live
+page/chain and does not start the host or DNS). This is **offline reload**, not
+automatic cold-boot execution — you still tap the tile after each cold boot.
+
+The no-TF kstuff payload is experimental: it avoids the 14.xx ring-0 `#DB`
+path and installs the FPKG patch on 14.10, but does not provide full parity
+with normal upstream kstuff feature set. See `artifacts/kstuff/README.md`.
+
 ---
 
 ## Notes / limitations
 
 - **PS5 14.10 only** in the current public package.
-- **No cold-boot persistence.** Rest Mode preserves the HEN daemon/ShellUI on
-  the tested path; if the Connect web server on 5055 does not answer after
-  resume, toggle the Connect/Toolbox web server once. A cold reboot requires
-  re-running this exploit path.
+- **No automatic cold-boot persistence.** Rest Mode preserves the HEN
+  daemon/ShellUI on the tested path; if the Connect web server on 5055 does not
+  answer after resume, toggle the Connect/Toolbox web server once. After a cold
+  reboot, open the installed **TLG's Jailbreak** tile to re-run the path
+  offline, or run the host runner again if the tile was not installed.
 - `services.kstuff=true` in `/api/v1/console` is an AniketosHEN ready marker;
   it can be set even when kstuff autoload is disabled or skipped. It is not by
   itself proof that kstuff is running.
@@ -176,6 +208,8 @@ runner always resets `beacon/cn.js` to idle before exiting.
 | `scripts/docker_run.py`, `Dockerfile`, `.dockerignore` | Docker wrapper for Linux/macOS/WSL2 (publishes UDP 53 and TCP 443/8444) |
 | `document/en/ps5/` | User's Guide exploit page and runtime payload |
 | `artifacts/aniketoshen-1400/` | LZMA-compressed AniketosHEN bootstrapper + SHA-1 |
+| `artifacts/kstuff/` | Experimental 14.10 no-TF kstuff payload + GPL-3.0 license/source note |
+| `work/TLG-Tile/` | Clean-room standalone offline TLG tile installer source + prebuilt installer |
 | `working-set/v19/` | Parked-thread/kernel-call drivers and channel helpers (`seq64.py` is the portable setup runner) |
 | `certs/README.md` | Certificate generation note (no private key shipped) |
 | `14.10.md` | 14.10-specific flow and caveats |
@@ -197,6 +231,8 @@ the console is ready.
 See [CREDITS.md](CREDITS.md) for the full research and component credits, and
 [UPSTREAM.md](UPSTREAM.md) for vendored sources.
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE). Bundled GPL-3.0 components (`work/TLG-Tile/`,
+`work/TLG-Tile/third_party/sdk-crt/`, and `artifacts/kstuff/`) retain their
+own licenses; see `UPSTREAM.md` and their license files.
 
 Follow: `(x.com/thelogicalgate/github.com/thelogicalgate)`

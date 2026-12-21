@@ -23,6 +23,9 @@ for research and runtime components:
 - **[drakmor](https://github.com/drakmor)** — ShadowMountPlus.
 - **[EchoStretch](https://github.com/EchoStretch)** — kstuff-lite / etaHEN
   ecosystem work.
+- **[mja00](https://github.com/mja00)** — `kstuff-ng` no-TF branch for 14.xx
+  (no-debug-register startup path and experimental P2 FPKG hook); also the
+  kstuff-ng project by EchoStretch, Drakmor, Pharaoh2k, ArkSama and Fuuko.
 - **[LightningMods](https://github.com/LightningMods)** — etaHEN and PS5
   kernel/plugin research.
 - **[astrelsky](https://github.com/astrelsky)** — libhijacker.
@@ -54,6 +57,10 @@ for research and runtime components:
 - **[xS3Cx / AniketosHEN](https://github.com/xS3Cx/AniketosHEN)** — AniketosHEN
   (AlexZero, Andriushka.exe / `negus_fire`, and contributors), built on
   OnionHEN, etaHEN and GoldHEN.
+- **[maxjivi05 / PS5-Tools](https://github.com/maxjivi05/PS5-Tools)** — home-screen
+  tile and cached-page architecture that demonstrated the idea of an offline,
+  untethered launcher on PS5. The standalone TLG-Tile in this repository is a
+  clean-room implementation of that idea; no PS5-Tools code is included.
 - **[ps5-payload-dev](https://github.com/ps5-payload-dev)** — `elfldr` and
   PS5 Payload SDK (John Törnblom and contributors).
 - **[Crypt0s](https://github.com/Crypt0s)** — FakeDNS base used by `scripts/fakedns.py`.
