@@ -386,8 +386,12 @@ def start_dns(ip, port):
     with open(DNS_CONF, "w") as f:
         f.write("A manuals.playstation.net %s\n" % ip)
 
+    # Bind to the specific host IP (not 0.0.0.0) so we can coexist with a
+    # wildcard UDP:53 listener on Windows (ICS keeps 0.0.0.0:53 reserved and
+    # won't stay disabled on some managed hosts). Windows routes packets to
+    # the most-specific bind, and PS5 only queries us by this IP anyway.
     process = subprocess.Popen(
-        [sys.executable, "-u", DNS_SCRIPT, "-c", DNS_CONF, "-p", str(port)],
+        [sys.executable, "-u", DNS_SCRIPT, "-c", DNS_CONF, "-p", str(port), "-i", ip],
     )
     time.sleep(1)
     if process.poll() is not None:

@@ -125,6 +125,22 @@ mirrored networking or a Windows port proxy manually; the Docker wrapper does
 the port publishing for you. The runner creates a `/tmp/v19` symlink to this
 checkout, which works on Linux/WSL as on macOS.
 
+**Native Windows (PowerShell):**
+
+```powershell
+python run_1410_hen.py --host-ip 192.168.1.50 --page-timeout 1800
+```
+
+Runs the same chain without WSL or Docker. The runner replaces the POSIX-only
+bits transparently: `/tmp/v19` is created as a directory junction (`mklink /J`)
+instead of a symlink, process detection goes through `Get-CimInstance
+Win32_Process` instead of `pgrep`, and the fake DNS binds to the specific host
+LAN IP (not `0.0.0.0`) so it coexists with Windows services that keep
+`UDP 0.0.0.0:53` reserved (ICS / Internet Connection Sharing). Open PowerShell
+as Administrator for the privileged ports (TCP 443, TCP 8444, UDP 53); make
+sure Windows Firewall allows them on your LAN profile and nothing else owns
+UDP 53.
+
 Useful options:
 
 ```sh

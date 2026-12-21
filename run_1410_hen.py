@@ -547,6 +547,33 @@ class Runner:
         return bool(self.ps5 and (self.port_open(5055, 1.0) or self.port_open(9048, 1.0)))
 
     def find_procs(self, needle):
+        if os.name == 'nt':
+            # Windows has no pgrep/ps; query command lines via CIM.
+            # Use EncodedCommand (UTF-16LE base64) so subprocess quoting can't mangle it.
+            import base64
+            # Double-quoted "`t" is required for PS to emit a real tab (single quotes keep it literal).
+            ps_src = 'Get-CimInstance Win32_Process | ForEach-Object { "{0}`t{1}" -f $_.ProcessId, $_.CommandLine }'
+            enc = base64.b64encode(ps_src.encode('utf-16le')).decode('ascii')
+            try:
+                r = subprocess.run(['powershell', '-NoProfile', '-NonInteractive', '-EncodedCommand', enc],
+                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                   text=True, timeout=15)
+            except Exception:
+                return []
+            pids = []
+            for line in (r.stdout or '').splitlines():
+                if '\t' not in line:
+                    continue
+                pid_s, cmd = line.split('\t', 1)
+                pid_s = pid_s.strip()
+                if not pid_s.isdigit():
+                    continue
+                pid = int(pid_s)
+                if pid == os.getpid():
+                    continue
+                if needle in cmd and 'run_1410_hen' not in cmd:
+                    pids.append((pid, cmd))
+            return pids
         try:
             r = subprocess.run(['pgrep', '-f', needle], stdout=subprocess.PIPE,
                                stderr=subprocess.DEVNULL, text=True)
