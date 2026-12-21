@@ -95,8 +95,11 @@ The wrapper builds `ps5-tlg-jailbreak:local` on first use, bind-mounts the repo
 at `/app`, detects the host LAN IP (from WSL it asks Windows for the default
 adapter), and publishes `UDP 53 -> 5353`, `TCP 443 -> 8443`, and
 `TCP 8444 -> 8444` to the container. All processes inside the container use
-unprivileged ports. Allow those host ports through the firewall and make sure
-nothing else (for example `systemd-resolved` on Linux) owns UDP 53.
+unprivileged ports. Before starting, it stops leftover containers from the TLG
+image and refuses to run if another running container already publishes host
+UDP 53, TCP 443, or TCP 8444 (so a stale container cannot silently take the
+Guide DNS/TLS traffic). Allow those host ports through the firewall and make
+sure nothing else (for example `systemd-resolved` on Linux) owns UDP 53.
 
 The default run also installs the offline **TLG's Jailbreak** tile and
 kstuff payload; the repo is bind-mounted so the tile files are available

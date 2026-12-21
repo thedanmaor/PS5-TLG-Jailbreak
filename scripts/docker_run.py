@@ -144,6 +144,88 @@ def run(cmd, **kwargs):
     return subprocess.run(cmd, **kwargs)
 
 
+DOCKER_HOST_PORTS = {(53, "udp"), (443, "tcp"), (8444, "tcp")}
+
+
+def published_host_ports(ports_text):
+    """Return the set of (port, proto) host ports published by a docker ps line."""
+    hits = set()
+    for token in (ports_text or "").split(","):
+        m = re.search(r"(?:^|:)(\d+)->\d+/(tcp|udp)\b", token.strip())
+        if m:
+            pair = (int(m.group(1)), m.group(2))
+            if pair in DOCKER_HOST_PORTS:
+                hits.add(pair)
+    return hits
+
+
+def ps_entries():
+    """Return running docker containers as dicts (id, name, image, ports, command)."""
+    r = run(
+        ["docker", "ps", "--no-trunc", "--format",
+         "{{.ID}}\t{{.Names}}\t{{.Image}}\t{{.Ports}}\t{{.Command}}"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    if r.returncode != 0:
+        return []
+    out = []
+    for line in (r.stdout or "").splitlines():
+        parts = line.split("\t")
+        if len(parts) < 5:
+            continue
+        out.append({
+            "id": parts[0],
+            "name": parts[1],
+            "image": parts[2],
+            "ports": parts[3],
+            "command": parts[4],
+        })
+    return out
+
+
+def stop_container(entry):
+    name = entry.get("name") or entry["id"]
+    print("Stopping orphaned TLG container %s (%s)..." % (name, entry.get("image", "?")), flush=True)
+    r = run(["docker", "stop", "-t", "5", entry["id"]],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if r.returncode != 0:
+        run(["docker", "kill", entry["id"]],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    run(["docker", "rm", "-f", entry["id"]],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def cleanup_orphans_and_check_ports(image):
+    """Stop stale TLG containers and refuse to start when another container
+    already publishes one of the host ports the PS5 needs (DNS 53/udp, 443/tcp,
+    8444/tcp). Returns True when it is safe to start our container."""
+    entries = ps_entries()
+    for entry in entries:
+        image_name = entry.get("image", "")
+        name = entry.get("name", "")
+        command = entry.get("command", "")
+        ours = (image_name == image or image_name.startswith("ps5-tlg-jailbreak:")
+                or "ps5-tlg-jailbreak" in image_name
+                or name.startswith("ps5-tlg")
+                or "run_1410_hen.py" in command)
+        if ours:
+            stop_container(entry)
+    conflicts = []
+    for entry in ps_entries():
+        hits = published_host_ports(entry.get("ports", ""))
+        if hits:
+            conflicts.append((entry, sorted(hits)))
+    if conflicts:
+        print("ERROR: another Docker container already publishes a port needed by the PS5 runner:", file=sys.stderr)
+        for entry, hits in conflicts:
+            ports = ", ".join("%d/%s" % p for p in hits)
+            print("  - %s (%s) image=%s ports=%s" % (
+                entry.get("name"), entry["id"][:12], entry.get("image"), ports), file=sys.stderr)
+            print("    stop it first: docker stop %s" % entry.get("name"), file=sys.stderr)
+        return False
+    return True
+
+
 def main():
     args = sys.argv[1:]
     if not shutil.which("docker"):
@@ -168,6 +250,10 @@ def main():
     elif host_ip and not valid_ipv4(host_ip):
         print("Not a valid IPv4 address for --host-ip: %r" % host_ip, file=sys.stderr)
         return 2
+
+    if not check_only:
+        if not cleanup_orphans_and_check_ports(IMAGE):
+            return 2
 
     # Build the image on first use. The repo is bind-mounted at runtime, so
     # code/state changes in the checkout are visible without rebuilding.

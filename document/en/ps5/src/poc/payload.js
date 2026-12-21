@@ -294,13 +294,14 @@ function cand_qword(offset) {
 // not fire, so there an ordinary entry is retried once and one of the
 // twelve suspects (the tail of the table) is taken as lethal at once.
 const CAND_BUILD = 'v9';
-const L_COPY = 'cand_copy_v9';
-const L_K = 'cand_k_v9';
-const L_KFD = 'cand_kfd_v9';
-const L_KWHY = 'cand_kwhy_v9';
-const L_SHIELD = 'cand_shield_v9';
-const L_PENDING = 'cand_pending_v9'; // the entries of the page that is running its pass
-const L_SEQ = 'cand_seq_v9';
+const L_COPY = 'cand_copy_v10';
+const L_COPY_WHY = 'cand_copy_why_v10';
+const L_K = 'cand_k_v10';
+const L_KFD = 'cand_kfd_v10';
+const L_KWHY = 'cand_kwhy_v10';
+const L_SHIELD = 'cand_shield_v10';
+const L_PENDING = 'cand_pending_v10'; // the entries of the page that is running its pass
+const L_SEQ = 'cand_seq_v10';
 const L_LETHAL = 'cand_lethal_v9';
 const L_LETHALTRY = 'cand_lethaltry_v9';
 const L_HAVE = 'cand_have_v9';
@@ -476,6 +477,7 @@ function cand_after_death(size, seen) {
     unproven = true;
   } else if (copy === 'try2') {
     cand_ls_set(L_COPY, 'off');
+    cand_ls_set(L_COPY_WHY, '');
     unproven = true;
   }
   if (k === 'try') {
@@ -3003,6 +3005,13 @@ function cand_plan(battery) {
   let copy = cand_ls_get(L_COPY) || '';
   let k = cand_ls_get(L_K) || '';
   let shield = cand_ls_get(L_SHIELD) || '';
+  // v10: a copy trial disabled only because pages died before reporting is
+  // retried on a fresh page. Only a copy trial that actually reported a bad
+  // copy records L_COPY_WHY='fail' and stays off.
+  if (copy === 'off' && !cand_ls_get(L_COPY_WHY)) {
+    copy = 'try1';
+    cand_ls_set(L_COPY, copy);
+  }
   if (copy === '') {
     copy = 'try1'; // the first page that carries the copy; stored before the pass
     cand_ls_set(L_COPY, copy);
@@ -3283,7 +3292,17 @@ function cand_report() {
     }
   }
   const copyState = cand_ls_get(L_COPY) || '';
-  if (d.copy && (copyState === 'try1' || copyState === 'try2')) cand_ls_set(L_COPY, allOk ? 'ok' : copyState === 'try1' ? 'try2' : 'off');
+  if (d.copy && (copyState === 'try1' || copyState === 'try2')) {
+    if (allOk) {
+      cand_ls_set(L_COPY, 'ok');
+      cand_ls_set(L_COPY_WHY, '');
+    } else if (copyState === 'try1') {
+      cand_ls_set(L_COPY, 'try2');
+    } else {
+      cand_ls_set(L_COPY, 'off');
+      cand_ls_set(L_COPY_WHY, 'fail');
+    }
+  }
 
   let line = '';
   if (d.k && d.recS) {
