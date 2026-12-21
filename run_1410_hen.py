@@ -258,8 +258,29 @@ def now():
     return time.strftime('%H:%M:%S')
 
 
+_ACTIVE_LOG = None
+
+
+def attach_log(stream):
+    global _ACTIVE_LOG
+    _ACTIVE_LOG = stream
+
+
+def detach_log(stream):
+    global _ACTIVE_LOG
+    if _ACTIVE_LOG is stream:
+        _ACTIVE_LOG = None
+
+
 def say(msg):
-    print('[%s] %s%s' % (now(), msg, eta_text()), flush=True)
+    line = '[%s] %s%s' % (now(), msg, eta_text())
+    if _ACTIVE_LOG:
+        try:
+            _ACTIVE_LOG.write(line + '\n')
+            _ACTIVE_LOG.flush()
+        except Exception:
+            pass
+    print(line, flush=True)
 
 
 class Runner:
@@ -1335,6 +1356,7 @@ class Runner:
 
     def run_all(self):
         self.logf = open(self.log_path, 'w', encoding='utf8')
+        attach_log(self.logf)
         self.load_orch_state()
         self.detect_ps5()
         try:
@@ -1374,6 +1396,7 @@ class Runner:
             self.reset_cmd()
             self.stop_host_dns()
             if self.logf:
+                detach_log(self.logf)
                 self.logf.close()
 
     def setup_only(self):
@@ -1389,6 +1412,7 @@ class Runner:
 
     def tile_only(self):
         self.logf = open(self.log_path, 'w', encoding='utf8')
+        attach_log(self.logf)
         self.load_orch_state()
         self.detect_ps5()
         try:
@@ -1414,6 +1438,7 @@ class Runner:
             return 1
         finally:
             if self.logf:
+                detach_log(self.logf)
                 self.logf.close()
 
 
