@@ -273,6 +273,80 @@ if you need a hard guarantee.
 | `CREDITS.md` | Research and component credits |
 | `UPSTREAM.md` | Upstream sources and vendored files |
 
+## Testing methodology (reliability runs)
+
+The chain has a known "last-mile" tail where the kernel exploit lands but the
+`ALIVE after the plan` success marker does not always print on a given
+attempt. When investigating that on a specific console/firmware, use a
+reproducible harness rather than one-off eyeballing.
+
+### Harness
+
+Run the standard runner with its full per-page timeout and let it rearm
+across many consecutive attempts:
+
+```sh
+python run_1410_hen.py --page-timeout 1800
+```
+
+Watch `host.log` with a small counter loop. The chain logs per-beacon lines
+that are counted directly out of `host.log`:
+
+| Counter | Grep | Meaning |
+|---|---|---|
+| `att` | `beacon BOOT` | Attempts started (one per User's Guide page) |
+| `POCOUT` | `POCOUT` | Kernel-exploit POC landed cleanly |
+| `PID` | `LOG \[+\] pid` | WebContent PID recorded post-kernel-exploit |
+| `ALIVE` | `ALIVE after the plan` | End-to-end success (HEN ready) |
+
+`POCOUT` and `PID` are postlude markers — a run reaching them has crossed the
+kernel exploit. Only `ALIVE` proves end-to-end success.
+
+### Interpreting the last beacon
+
+The chain has ~100 beacons that do not fire in a strict line (spray plus many
+passes). Classify each attempt's last beacon by position:
+
+- **Early** — `BOOT`, `SETUP`, `LOAD_ENTER`, `T_JOB`, `T_GET`, `T_RET`,
+  `READER`, `STAGE_LOCATED`, `ERRNO_DBG`, `DASH_PROOF`: userland setup /
+  ARW stage.
+- **Late / postlude** — `POCOUT`, `LOG [+] pid`, `SETTER_RETURN`,
+  `CK copy=ok|shield=on`, `WEAKPTR_PRE`: kernel-exploit succeeded, chain is
+  in the finishing stretch.
+- **Reboot-required verdict** — `CAL_ADD_TABLE_REPLACED`: per `AGENTS.md`,
+  cold-boot the console and reopen User's Guide before continuing.
+
+For each attempt, log whether its last beacon is further, equal to, or
+earlier than the prior attempt's. A run of attempts that all reach late /
+postlude beacons but never `ALIVE` is the signature of a last-mile handoff
+issue, not a kernel-exploit regression.
+
+### What a reliability report should include
+
+When filing a reliability observation to the maintainers:
+
+- Firmware and console model (e.g. `14.10`, `CFI-1116A`).
+- Host OS and whether Docker was used.
+- Repo SHA (branch + commit).
+- Number of attempts in the window (`att`).
+- Counters at window end: `POCOUT`, `PID`, `ALIVE`.
+- Distribution of last-beacon classes (early / late / reboot verdict).
+- Whether cold reboots between `CAL_ADD_TABLE_REPLACED` were followed.
+
+Do **not** include LAN IPs, console identifiers, PIDs tied to a specific
+console, user profile names, host or orchestrator logs, or certificates.
+`AGENTS.md` treats those as private; sanitize before sharing.
+
+### What this harness does not measure
+
+- Per-beacon timing (the chain is not calibrated for latency).
+- Heap-spray reclaim ratios inside a single attempt.
+- Rest-mode / cold-boot persistence (HEN is explicitly per-boot).
+- Anything requiring edits to `document/en/ps5/**` or the payload (forbidden
+  by `AGENTS.md`).
+
+---
+
 ## AI-assisted setup
 
 Point your AI assistant at [`AGENTS.md`](AGENTS.md) for safe, step-by-step
