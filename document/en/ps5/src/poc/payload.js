@@ -309,12 +309,7 @@ const CAND_PER_PAGE = 6;
 const CAND_SUSPECTS = 12; // the last twelve entries: absent or lethal on 14.10 in another repository's sweeps
 const ERR_FD_R = 13;
 const ERR_FD_W = 14;
-const K_HOST = (function () {
-  const raw = String(globalThis.__TLG_HOST_IP || '');
-  const p = raw.split('.').map(Number);
-  if (p.length === 4 && p.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)) return p;
-  return [192, 0, 2, 1]; // fallback for legacy survey sockets; host.py injects the LAN IP
-})(); // this Mac — the address the fake DNS answers with (host.py "serving[...]")
+const K_HOST = [192, 0, 2, 1      ]; // this Mac - the address the fake DNS answers with (host.py "serving[...]")
 const K_PORT = 8444;
 const K_HOLD_PORT = 8445; // the Mac's hold server for the socket-state check (analysis/hold.py), scenario 14 (v14c)
 const K_DRIVE_PORT = 8446; // the Mac's driving server for the mixed socket state (analysis/drive.py), scenario 16 (v14d)
@@ -3955,3 +3950,4 @@ function cand_post_trial() {
     fail('begin', error);
   }
 }
+/*pad*/

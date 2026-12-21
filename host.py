@@ -197,6 +197,31 @@ class RequestHandler(http.server.SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def payload(self):
+        # Keep payload.js byte-for-byte the same size as the validated page
+        # (the ARW heap layout is sensitive to script sizes); inject the host
+        # IPv4 into the fixed-width K_HOST slot in place.
+        path = os.path.join(ROOT, "document", "en", "ps5", "src", "poc", "payload.js")
+        with open(path, "rb") as f:
+            raw = f.read()
+        ip = HOST_IP or local_ip() or "127.0.0.1"
+        parts = str(ip).split(".")
+        try:
+            ok = (len(parts) == 4 and
+                  all(p.isdigit() and 0 <= int(p) <= 255 for p in parts))
+        except Exception:
+            ok = False
+        if not ok:
+            parts = ["127", "0", "0", "1"]
+        literal = ", ".join(str(int(p)) for p in parts).ljust(18)
+        raw = raw.replace(b"192, 0, 2, 1      ", literal.encode("ascii"), 1)
+        self.send_response(200)
+        self.send_header("Content-type", "application/javascript")
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(raw)
+
     def do_GET(self):
         self.replace_locale()
         clean = self.path.split("?", 1)[0]
@@ -205,6 +230,8 @@ class RequestHandler(http.server.SimpleHTTPRequestHandler):
             return None
         if self.path.startswith("/document/en/ps5/src/seen.js"):
             return self.seen()
+        if clean == "/document/en/ps5/src/poc/payload.js":
+            return self.payload()
         if clean == "/document/en/ps5/src/hostip.js":
             return self.hostinfo()
         if self.path == "/":
