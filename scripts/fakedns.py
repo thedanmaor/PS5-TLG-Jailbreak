@@ -379,15 +379,80 @@ CASE = {
     b"\x00\x06": SOA,
 }
 
+# Minimum blocked-domain suffix list for staying off PlayStation Network while
+# letting ordinary internet domains (and pkg-zone.com) resolve normally.
+DEFAULT_PSN_BLOCK_SUFFIXES = (
+    "playstation.com",
+    "playstation.net",
+    "playstation.org",
+    "playstation.cn",
+    "playstation.com.cn",
+    "playstation.net.cn",
+    "playstationnetwork.com",
+    "playstationnetwork.net",
+    "sonyentertainmentnetwork.com",
+    "sonyentertainmentnetwork.net",
+    "scea.com",
+    "sce.com",
+    "sce.net",
+    "scei.co.jp",
+    "scei.net",
+    "sony.com",
+    "sony.net",
+    "sony.co.jp",
+    "sonyglobal.net",
+    "sonycomputerentertainment.co.jp",
+    "gaikai.com",
+    "playstationvue.com",
+    "psn.com",
+    "psn.net",
+)
+
+DEFAULT_ALLOW_SUFFIXES = (
+    "pkg-zone.com",
+)
+
+
+def _normalise_suffix(value):
+    return value.strip().lower().strip(".")
+
+
+def _domain_matches_suffix(domain, suffix):
+    domain = domain.strip().lower().rstrip(".")
+    suffix = _normalise_suffix(suffix)
+    return bool(suffix) and (domain == suffix or domain.endswith("." + suffix))
+
+
+def load_block_suffixes(path):
+    suffixes = []
+    if not path:
+        return suffixes
+    with open(path, "r", encoding="utf8") as blockfile:
+        for line in blockfile:
+            line = line.split("#", 1)[0].strip()
+            if line:
+                suffixes.append(_normalise_suffix(line))
+    print(">> Loaded %d extra block suffixes from %s" % (len(suffixes), path))
+    return suffixes
+
+
 # Technically this is a subclass of A
 class NONEFOUND(DNSResponse):
     def __init__(self, query):
         super(NONEFOUND, self).__init__(query)
         self.type = query.type
-        self.flags = b"\x81\x83"
         self.rranswers = b"\x00\x00"
+        self.rrauthority = b"\x00\x00"
+        self.rradditional = b"\x00\x00"
+        # QR=1, preserve RD from the query, RA=1, rcode=3 (NXDOMAIN)
+        qflags = struct.unpack(">H", query.data[2:4])[0] if len(query.data) >= 4 else 0
+        self.flags = struct.pack(">H", 0x8000 | (qflags & 0x0100) | 0x0080 | 0x0003)
         self.length = b"\x00\x00"
-        self.data = b"\x00"
+        self.data = b""
+
+    def make_packet(self):
+        return (self.id + self.flags + self.questions + self.rranswers +
+                self.rrauthority + self.rradditional + self.query)
 
 
 class Rule (object):
@@ -616,7 +681,14 @@ class RuleEngine2:
                     return A(query, local_ip).make_packet()
 
         if not args.no_ps_blocking:
-            if "playstation" in query.domain.decode() or "sonyentertainmentnetwork" in query.domain.decode() or "scea" in query.domain.decode():
+            qname = query.domain.decode("ascii", "ignore").lower().rstrip(".")
+            allowed = any(_domain_matches_suffix(qname, suffix)
+                          for suffix in args.allow_suffixes)
+            blocked = (not allowed) and any(
+                _domain_matches_suffix(qname, suffix)
+                for suffix in args.block_suffixes)
+            if blocked:
+                print(">> Blocked PSN Request - " + query.domain.decode())
                 return NONEFOUND(query).make_packet()
 
         # if we got here, we didn't match.
@@ -626,15 +698,17 @@ class RuleEngine2:
         if args.noforward:
             print(">> Don't Forward %s" % query.domain.decode())
             return NONEFOUND(query).make_packet()
-        
+
         try:
-            s = socket.socket(type=socket.SOCK_DGRAM)
-            s.settimeout(3.0)
-            addr = ('%s' % (args.dns), 53)
-            s.sendto(query.data, addr)
-            data = s.recv(1024)
-            s.close()
-            print("Unmatched Request " + query.domain.decode())
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.settimeout(5.0)
+            try:
+                addr = ('%s' % (args.dns), 53)
+                s.sendto(query.data, addr)
+                data = s.recv(4096)
+            finally:
+                s.close()
+            print("Forwarded Request " + query.domain.decode())
             return data
         except socket.error as e:
             # We shouldn't wind up here but if we do, don't drop the request
@@ -686,6 +760,14 @@ if __name__ == '__main__':
         help='Do not add playstation blocking rules'
     )
     parser.add_argument(
+        '--blocklist', dest='blocklist', action='store', default=None, required=False,
+        help='extra PSN/Sony suffix blocklist (one suffix per line, # comments)'
+    )
+    parser.add_argument(
+        '--allow-suffix', dest='allow_suffixes', action='append', default=[],
+        help='allow a domain suffix even if it is in the blocklist (repeatable)'
+    )
+    parser.add_argument(
         '--no-user-guide', dest='no_user_guide', action='store_true', default=False, required=False,
         help='Do not set the playstation user guide to the current pc ip address'
     )
@@ -701,6 +783,11 @@ if __name__ == '__main__':
     # if non-authoritative is set to true, it'll cancel out the default authoritative setting
     # this is a not-very-coherent way to pull this off but we'll be changing the behavior of FakeDNS soon so it's OK
     args.authoritative = True ^ args.non_authoritative
+    args.block_suffixes = list(DEFAULT_PSN_BLOCK_SUFFIXES)
+    args.block_suffixes += load_block_suffixes(args.blocklist)
+    extra_allow = args.allow_suffixes
+    args.allow_suffixes = list(DEFAULT_ALLOW_SUFFIXES) + [
+        _normalise_suffix(s) for s in extra_allow]
 
     rules = RuleEngine2(args.path)
     rule_list = rules.rule_list

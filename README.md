@@ -177,6 +177,36 @@ The no-TF kstuff payload is experimental: it avoids the 14.xx ring-0 `#DB`
 path and installs the FPKG patch on 14.10, but does not provide full parity
 with normal upstream kstuff feature set. See `artifacts/kstuff/README.md`.
 
+### Controlled DNS for FPKGi / package catalogs (stay off PSN)
+
+`scripts/fakedns.py` resolves `manuals.playstation.net` to the host (for the
+User's Guide chain), forwards unmatched lookups to an upstream resolver
+(`--dns`, default `8.8.8.8`), and returns `NXDOMAIN` for known
+PlayStation/Sony/PSN suffixes by default. That means ordinary internet domains
+and `pkg-zone.com` resolve normally while PSN account/store/update/telemetry
+domains are blocked. `pkg-zone.com` is allowlisted by default; add more
+exceptions with `--allow-suffix <domain>` or an extra suffix list with
+`--blocklist <file>` (`--no-ps-blocking` disables the filter).
+
+To keep only the DNS listener running at the host LAN IP:
+
+```sh
+mkdir -p config
+printf 'A manuals.playstation.net <host-lan-ip>\n' > config/dns.conf
+python3 scripts/fakedns.py -c config/dns.conf -p 53
+```
+
+Leave the PS5 on manual DNS (`Primary = host LAN IP`, `Secondary = 0.0.0.0`).
+If you start `fakedns.py` standalone, stop it before a full
+`run_1410_hen.py` run; the runner starts and manages its own host/DNS pair
+(`python3 host.py --ip <host-lan-ip>` is also detected and reused by the
+runner).
+
+**Caveat:** DNS filtering is not firewall isolation. Apps with hardcoded IPs,
+DNS-over-HTTPS/TLS, or IPv6 can bypass it. Stay signed out of PSN, keep
+automatic updates disabled, use a throw-away profile, and add LAN firewall rules
+if you need a hard guarantee.
+
 ---
 
 ## Notes / limitations

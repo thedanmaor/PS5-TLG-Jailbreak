@@ -147,8 +147,15 @@ Tell the user:
 - Rest Mode preserves the HEN daemon/ShellUI on the tested path. If the
   Connect web server on 5055 does not answer after resume, toggle the
   Connect/Toolbox web server once.
-- Restore PS5 DNS to Automatic if other apps need internet access after the
-  run (optional; keep it manual if they plan to reload the Guide page).
+- The fake DNS forwards ordinary domains (including `pkg-zone.com`) to the
+  upstream resolver and returns `NXDOMAIN` for built-in PlayStation/Sony/PSN
+  suffixes, so the PS5 can access package catalogs without switching DNS to
+  Automatic and re-entering PSN/update exposure. Keep the PS5 on manual DNS
+  (host LAN IP + `0.0.0.0`) while the listener is running. This is DNS
+  filtering only, not firewall isolation; stay signed out of PSN, keep
+  automatic updates disabled, and use a throw-away profile. If other apps
+  need general internet without blocking, stop `fakedns.py` first, then
+  restore DNS to Automatic only if the user accepts PSN exposure.
 - Keep logs/state private.
 
 ## Troubleshooting quick reference
