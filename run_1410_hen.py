@@ -460,9 +460,32 @@ class Runner:
         if not probe_elf.is_file():
             problems.append('missing %s (elfldr-v0.28)' % relpath(probe_elf))
         # The helper drivers use /tmp/v19; point it at this checkout.
+        # On Windows, Python resolves "/tmp/v19" to C:\tmp\v19 and os.symlink needs
+        # admin or Developer Mode, so use a directory junction instead (no admin).
         tmp_v19 = Path('/tmp/v19')
         target_v19 = (ROOT / 'working-set' / 'v19').resolve()
-        if tmp_v19.is_symlink():
+        if os.name == 'nt':
+            try:
+                tmp_v19.parent.mkdir(parents=True, exist_ok=True)
+                current = None
+                if tmp_v19.exists() or tmp_v19.is_symlink():
+                    try:
+                        current = Path(os.path.realpath(str(tmp_v19)))
+                    except Exception:
+                        current = None
+                if current == target_v19:
+                    pass
+                else:
+                    if tmp_v19.exists() or tmp_v19.is_symlink():
+                        subprocess.check_call(['cmd', '/c', 'rmdir', str(tmp_v19)])
+                    subprocess.check_call(['cmd', '/c', 'mklink', '/J', str(tmp_v19), str(target_v19)],
+                                          stdout=subprocess.DEVNULL)
+                    say('created junction %s -> %s' % (tmp_v19, relpath(target_v19)))
+                if not (tmp_v19 / 'work').exists():
+                    problems.append('/tmp/v19 junction exists but has no work/ directory')
+            except Exception as e:
+                problems.append('could not create junction %s -> %s: %s' % (tmp_v19, relpath(target_v19), e))
+        elif tmp_v19.is_symlink():
             try:
                 if tmp_v19.resolve() != target_v19:
                     tmp_v19.unlink()
@@ -524,6 +547,34 @@ class Runner:
         return bool(self.ps5 and (self.port_open(5055, 1.0) or self.port_open(9048, 1.0)))
 
     def find_procs(self, needle):
+        if os.name == 'nt':
+            # Windows has no pgrep/ps; query command lines via CIM.
+            # Use EncodedCommand (UTF-16LE base64) so subprocess quoting can't mangle it.
+            import base64
+            # Double-quoted "`t" is required for PS to emit a real tab (single quotes keep it literal).
+            ps_src = 'Get-CimInstance Win32_Process | ForEach-Object { "{0}`t{1}" -f $_.ProcessId, ([string]$_.CommandLine) }'
+            enc = base64.b64encode(ps_src.encode('utf-16le')).decode('ascii')
+            try:
+                r = subprocess.run(['powershell', '-NoProfile', '-NonInteractive', '-EncodedCommand', enc],
+                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                   text=True, timeout=15)
+            except Exception:
+                return []
+            pids = []
+            for line in (r.stdout or '').splitlines():
+                if '\t' not in line:
+                    continue
+                pid_s, cmd = line.split('\t', 1)
+                pid_s = pid_s.strip()
+                if not pid_s.isdigit():
+                    continue
+                pid = int(pid_s)
+                if pid == os.getpid():
+                    continue
+                cmd = cmd or ''
+                if needle in cmd and 'run_1410_hen' not in cmd:
+                    pids.append((pid, cmd))
+            return pids
         try:
             r = subprocess.run(['pgrep', '-f', needle], stdout=subprocess.PIPE,
                                stderr=subprocess.DEVNULL, text=True)
@@ -726,10 +777,14 @@ class Runner:
             if not DNS_CONF.is_file():
                 DNS_CONF.parent.mkdir(parents=True, exist_ok=True)
                 DNS_CONF.write_text('A manuals.playstation.net %s\n' % self.mac_ip, encoding='utf8')
-            say('  fake DNS not running; starting fakedns.py on UDP 53...')
+            say('  fake DNS not running; starting fakedns.py...')
             lf = open(HOST_LOG, 'ab')
             try:
-                p2 = subprocess.Popen([sys.executable, '-u', str(DNS_SCRIPT), '-c', str(DNS_CONF), '-p', '53'],
+                dns_args = [sys.executable, '-u', str(DNS_SCRIPT), '-c', str(DNS_CONF),
+                            '-p', os.environ.get('PS5_DNS_PORT', '53')]
+                if os.name == 'nt':
+                    dns_args += ['-i', self.mac_ip]
+                p2 = subprocess.Popen(dns_args,
                                       cwd=str(ROOT), stdout=lf, stderr=subprocess.STDOUT,
                                       start_new_session=True)
             finally:

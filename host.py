@@ -386,9 +386,16 @@ def start_dns(ip, port):
     with open(DNS_CONF, "w") as f:
         f.write("A manuals.playstation.net %s\n" % ip)
 
-    process = subprocess.Popen(
-        [sys.executable, "-u", DNS_SCRIPT, "-c", DNS_CONF, "-p", str(port)],
-    )
+    # Native Windows: bind the specific host IP (not 0.0.0.0) so we can
+    # coexist with a wildcard UDP:53 listener (ICS keeps 0.0.0.0:53 reserved
+    # and won't stay disabled on some managed hosts). Windows routes packets
+    # to the most-specific bind, and the PS5 only queries us by this IP.
+    # POSIX/Docker keeps the wildcard bind: inside a Docker container the host
+    # LAN IP is not a local interface, and Docker publishes UDP 53 -> 5353.
+    dns_args = [sys.executable, "-u", DNS_SCRIPT, "-c", DNS_CONF, "-p", str(port)]
+    if os.name == "nt":
+        dns_args += ["-i", ip]
+    process = subprocess.Popen(dns_args)
     time.sleep(1)
     if process.poll() is not None:
         return None
