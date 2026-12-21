@@ -460,9 +460,32 @@ class Runner:
         if not probe_elf.is_file():
             problems.append('missing %s (elfldr-v0.28)' % relpath(probe_elf))
         # The helper drivers use /tmp/v19; point it at this checkout.
+        # On Windows, Python resolves "/tmp/v19" to C:\tmp\v19 and os.symlink needs
+        # admin or Developer Mode, so use a directory junction instead (no admin).
         tmp_v19 = Path('/tmp/v19')
         target_v19 = (ROOT / 'working-set' / 'v19').resolve()
-        if tmp_v19.is_symlink():
+        if os.name == 'nt':
+            try:
+                tmp_v19.parent.mkdir(parents=True, exist_ok=True)
+                current = None
+                if tmp_v19.exists() or tmp_v19.is_symlink():
+                    try:
+                        current = Path(os.path.realpath(str(tmp_v19)))
+                    except Exception:
+                        current = None
+                if current == target_v19:
+                    pass
+                else:
+                    if tmp_v19.exists() or tmp_v19.is_symlink():
+                        subprocess.check_call(['cmd', '/c', 'rmdir', str(tmp_v19)])
+                    subprocess.check_call(['cmd', '/c', 'mklink', '/J', str(tmp_v19), str(target_v19)],
+                                          stdout=subprocess.DEVNULL)
+                    say('created junction %s -> %s' % (tmp_v19, relpath(target_v19)))
+                if not (tmp_v19 / 'work').exists():
+                    problems.append('/tmp/v19 junction exists but has no work/ directory')
+            except Exception as e:
+                problems.append('could not create junction %s -> %s: %s' % (tmp_v19, relpath(target_v19), e))
+        elif tmp_v19.is_symlink():
             try:
                 if tmp_v19.resolve() != target_v19:
                     tmp_v19.unlink()
